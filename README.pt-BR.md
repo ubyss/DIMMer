@@ -39,7 +39,18 @@ Testado com Kingston Fury DDR5, OpenRGB 1.1 e Windows 11. Outras memórias podem
 
 ## Instalação
 
-Você precisa do [Rust](https://rustup.rs) e das Ferramentas de Build do Visual Studio para C++ com um SDK do Windows.
+1. Baixe o `.zip` da [versão mais recente](https://github.com/ubyss/DIMMer/releases/latest) e extraia.
+2. Abra um terminal na pasta extraída e rode:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Você também pode só abrir o `dimmer.exe`, mas assim ele não inicia com o Windows. O app não tem assinatura digital, então o Windows pode mostrar um aviso.
+
+### Compilar o código
+
+Para compilar, você precisa do [Rust](https://rustup.rs) e das Ferramentas de Build do Visual Studio para C++ com um SDK do Windows.
 
 ```powershell
 git clone https://github.com/ubyss/DIMMer

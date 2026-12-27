@@ -1,7 +1,12 @@
 # Installs DIMMer for the current user: copies the exe to %USERPROFILE%\dimmer
 # and creates the Startup and Start menu shortcuts. No administrator needed.
-param([string]$Exe = "$PSScriptRoot\target\release\dimmer.exe")
+# Uses the dimmer.exe next to this script (release zip) or the one built by cargo.
+param([string]$Exe)
 $ErrorActionPreference = 'Stop'
+if (-not $Exe) {
+  $Exe = "$PSScriptRoot\dimmer.exe"
+  if (-not (Test-Path -LiteralPath $Exe)) { $Exe = "$PSScriptRoot\target\release\dimmer.exe" }
+}
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Not found: $Exe. Run 'cargo build --release' first." }
 
 $dir = Join-Path $env:USERPROFILE 'dimmer'

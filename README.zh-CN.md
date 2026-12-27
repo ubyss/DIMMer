@@ -39,7 +39,18 @@ DIMMer 是一款用 Rust 编写的 Windows 小工具。它会记住你想要的�
 
 ## 安装
 
-需要先安装 [Rust](https://rustup.rs)，以及带有 Windows SDK 的 Visual Studio C++ 生成工具。
+1. 从[最新版本](https://github.com/ubyss/DIMMer/releases/latest)下载 `.zip` 文件并解压。
+2. 在解压后的文件夹中打开终端并运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+也可以直接运行 `dimmer.exe`，但这样不会随 Windows 启动。本程序没有数字签名，Windows 可能会显示警告。
+
+### 从源代码编译
+
+自行编译需要先安装 [Rust](https://rustup.rs)，以及带有 Windows SDK 的 Visual Studio C++ 生成工具。
 
 ```powershell
 git clone https://github.com/ubyss/DIMMer
