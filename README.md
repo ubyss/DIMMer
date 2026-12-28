@@ -19,7 +19,7 @@ Apague, regule ou mude a cor da luz da sua memória RAM pela bandeja do Windows.
 
 DIMMer is a small Windows app, written in Rust, that remembers how you want your RAM lights and applies that again every time you sign in.
 
-It exists because [OpenRGB](https://openrgb.org) sometimes shows the RAM as off while the light is still on after boot. The manual fix is to nudge the brightness up and down. DIMMer does that for you.
+DIMMer talks to the memory directly, through the [PawnIO](https://pawnio.eu) driver. It does not need OpenRGB or any other lighting app.
 
 ## What it does
 
@@ -29,15 +29,16 @@ It exists because [OpenRGB](https://openrgb.org) sometimes shows the RAM as off 
 - Restores your last choice at sign-in and after sleep
 - Shows the current color in its tray icon
 
-It only touches the RAM. Other OpenRGB devices are left alone. The interface is in Portuguese for now.
+It only touches the RAM. The interface is in Portuguese for now.
 
 ## Requirements
 
 - Windows 10 or 11
-- OpenRGB running, with its SDK server on the default port (6742)
-- RAM that OpenRGB detects and that has a `Direct` mode with brightness
+- An AMD motherboard with the usual FCH SMBus (tested on X870)
+- The [PawnIO](https://pawnio.eu) driver installed
+- Kingston Fury DDR5 RGB memory, with no other brand mixed in
 
-Tested with Kingston Fury DDR5, OpenRGB 1.1 and Windows 11. Other modules may work but have not been tested.
+Tested with Kingston Fury DDR5 (KF552C40-32), an ASRock X870 Pro-A WiFi and Windows 11. Versions up to 0.3 worked through OpenRGB instead, and supported whatever RAM it supports.
 
 ## Install
 
@@ -48,11 +49,11 @@ Tested with Kingston Fury DDR5, OpenRGB 1.1 and Windows 11. Other modules may wo
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-You can also just run `dimmer.exe`, but then it will not start with Windows. The app is not digitally signed, so Windows may show a warning.
+Windows asks for administrator permission, because PawnIO only accepts administrators. The app is not digitally signed, so Windows may show a warning.
 
 ### Build from source
 
-To build it yourself, you need [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools with a Windows SDK.
+To build it yourself, you need [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools with a Windows SDK. Also copy `SmbusPIIX4.bin` from the [PawnIO modules](https://github.com/namazso/PawnIO.Modules/releases) next to `install.ps1`.
 
 ```powershell
 git clone https://github.com/ubyss/DIMMer
@@ -61,20 +62,21 @@ cargo build --release
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-The script copies the app to `%USERPROFILE%\dimmer` and adds it to Startup and the Start menu. To uninstall, choose **Sair** (Quit) in the panel, then delete that folder and both `DIMMer` shortcuts.
+The script copies the app to `C:\Program Files\DIMMer`, adds it to the Start menu and creates a `DIMMer` task in Task Scheduler that opens it at sign-in. To uninstall, choose **Sair** (Quit) in the panel, then delete that folder, the task and the shortcut.
 
 ## How it works
 
-1. DIMMer connects to the OpenRGB SDK server on your own computer (`127.0.0.1:6742`). It makes no other connections.
-2. It finds the memory modules and selects their `Direct` mode.
-3. At sign-in, after sleep and when turning the light off, it sends a slightly different brightness first and then the final one. This makes OpenRGB resend the command even if it believes nothing changed.
-4. It reads the state back from OpenRGB to check that the change was accepted, and retries if it was not.
+1. DIMMer checks in the SMBIOS table that all the memory is Kingston DDR5. It makes no network connections.
+2. It loads the signed `SmbusPIIX4.bin` module into PawnIO and looks for the Fury lighting controller of each module on the SMBus.
+3. It sends the color and brightness. At sign-in, after sleep and on each final choice it sends everything again, without assuming what the memory is showing.
+4. It reads the mode and brightness back from the memory to check that the change was accepted, and retries if it was not.
 
-Right after sign-in it waits up to 3 minutes for OpenRGB, then repeats the command twice. The RAM still lights up briefly during boot, before Windows can run any app.
+Right after sign-in it keeps trying for up to 3 minutes, then repeats the command twice. The RAM still lights up briefly during boot, before Windows can run any app.
 
 | File | Role |
 | --- | --- |
-| `src/openrgb.rs` | OpenRGB SDK client |
+| `src/ram.rs` | Kingston Fury DDR5 lighting protocol and tests |
+| `src/pawnio.rs` | SMBus access through PawnIO |
 | `src/painel.rs` | Panel layout, color logic, icon and tests |
 | `src/tela.rs` | Software drawing |
 | `src/main.rs` | Window, tray, input and background worker |
@@ -85,7 +87,7 @@ Settings are in `dimmer.cfg` and the log of the last run is in `dimmer.log`, bot
 
 Contributions are welcome, especially reports from other RAM models and translations of the interface.
 
-1. For a bug, open an issue with your RAM model, your OpenRGB version and the contents of `dimmer.log`.
+1. For a bug, open an issue with your RAM and motherboard models and the contents of `dimmer.log`.
 2. For a large change, open an issue first so we can agree on the idea.
 3. Fork the repository, create a branch and keep each pull request to one subject.
 4. Run `cargo test` and try the change with real hardware if you can. Say in the pull request what you tested.
@@ -101,4 +103,4 @@ Names and comments in the code are in Portuguese. Issues and pull requests can b
 
 This is a summary. The license text is what applies.
 
-DIMMer is an independent project, not affiliated with OpenRGB or Kingston.
+DIMMer is an independent project, not affiliated with Kingston, PawnIO or OpenRGB.

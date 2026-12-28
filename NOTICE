@@ -1,1 +1,5 @@
 Required Notice: Copyright 2026 ubyss (https://github.com/ubyss/DIMMer)
+
+The release zip includes SmbusPIIX4.bin, unmodified, from PawnIO.Modules 0.2.12
+(https://github.com/namazso/PawnIO.Modules), Copyright (C) 2025 Steve-Tech,
+licensed under LGPL-2.1-or-later. It is not covered by the DIMMer license.

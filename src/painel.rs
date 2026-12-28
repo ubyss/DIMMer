@@ -1,7 +1,7 @@
 //! O painel: um pente de memória. A barra de luz no topo mostra a cor real,
 //! os controles ficam no dissipador e os contatos fecham a base.
 
-use crate::openrgb::Luz;
+use crate::ram::Luz;
 use crate::tela::*;
 
 pub const LARGURA: f32 = 456.0;
@@ -44,7 +44,7 @@ pub enum Alvo {
     Sair,
 }
 
-/// 0x00BBGGRR (OpenRGB) <-> 0xRRGGBB.
+/// 0x00BBGGRR (Windows) <-> 0xRRGGBB.
 pub fn troca(c: u32) -> u32 {
     (c & 255) << 16 | c & 0xFF00 | c >> 16 & 255
 }
@@ -87,7 +87,8 @@ pub struct Painel {
     pub sobre: Option<Alvo>,
     /// Texto em edição e se ele está todo selecionado.
     pub edicao: Option<(String, bool)>,
-    pub falhou: bool,
+    /// Por que a última tentativa falhou.
+    pub falhou: Option<&'static str>,
 }
 
 impl Painel {
@@ -101,7 +102,7 @@ impl Painel {
             teclado: false,
             sobre: None,
             edicao: None,
-            falhou: false,
+            falhou: None,
         };
         p.definir_cor(troca(luz.cor));
         p.luz = luz;
@@ -286,8 +287,8 @@ impl Painel {
         t.texto(&format!("{}%", self.luz.brilho), 436.0, meio, 14.0, 400, TEXTO, Lado::Direita);
 
         // Rodapé
-        let (frase, c) = if self.falhou {
-            ("O OpenRGB não respondeu. Veja se ele está aberto.", AVISO)
+        let (frase, c) = if let Some(aviso) = self.falhou {
+            (aviso, AVISO)
         } else if lig {
             ("O PC vai ligar com esta cor.", TEXTO_2)
         } else {
@@ -395,7 +396,7 @@ mod testes {
         p.teclado = true;
         p.foco = Some(Alvo::Hex);
         p.edicao = Some(("FF5000".into(), true));
-        p.falhou = true;
+        p.falhou = Some("A memória não respondeu. Veja o dimmer.log.");
         salva("foco", &p, 1.0, 0x202020);
         let p = Painel::novo(Luz { ligada: false, cor: troca(0x00FF00), brilho: 100 });
         salva("apagada", &p, 1.0, 0x5B6B78);

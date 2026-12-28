@@ -1,18 +1,20 @@
-//! DIMMer: controla a luz da memória RAM por um painel na bandeja, usando o
-//! servidor do OpenRGB. Ao iniciar (e ao voltar da suspensão) reaplica a última
-//! escolha. Com `--startup` abre só na bandeja, sem mostrar o painel.
+//! DIMMer: controla a luz da memória RAM por um painel na bandeja, falando
+//! direto com ela pelo driver PawnIO. Ao iniciar (e ao voltar da suspensão)
+//! reaplica a última escolha. Com `--startup` abre só na bandeja, sem painel.
 
 #![windows_subsystem = "windows"] // sem janela de console
 
-mod openrgb;
 mod painel;
+mod pawnio;
+mod ram;
 mod tela;
 
-use openrgb::Luz;
 use painel::{icone, troca, Alvo, Painel, ALTURA, AMOSTRAS, LARGURA, MARGEM};
+use ram::{Luz, Ram};
 use std::cell::RefCell;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, ErrorKind, Write};
+use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -26,7 +28,8 @@ use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, CREATE_NO_WINDOW};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
@@ -41,7 +44,7 @@ const CF_UNICODETEXT: u32 = 13;
 
 struct Pedido {
     luz: Luz,
-    /// No início o OpenRGB pode demorar a subir: espera mais e repete.
+    /// No início o driver pode demorar a subir: espera mais e repete.
     inicio: bool,
     /// Durante o arrasto: envia rápido, sem conferir.
     previa: bool,
@@ -106,7 +109,24 @@ fn salvar(luz: Luz) {
     );
 }
 
-// ---- conversa com o OpenRGB, fora da interface ----
+// ---- conversa com a memória, fora da interface ----
+
+/// O índice viaja em MSG_RESULTADO, somado de 1; zero é sucesso.
+const AVISOS: [&str; 4] = [
+    "A memória não respondeu. Veja o dimmer.log.",
+    "Falta o driver PawnIO. Instale por pawnio.eu.",
+    "O DIMMer precisa rodar como administrador.",
+    "Memória ou placa-mãe não compatível.",
+];
+
+fn aviso_de(e: &io::Error) -> usize {
+    match e.kind() {
+        ErrorKind::NotFound => 2,
+        ErrorKind::PermissionDenied => 3,
+        ErrorKind::Unsupported => 4,
+        _ => 1,
+    }
+}
 
 fn trabalhar(fila: Receiver<Pedido>, janela: usize) {
     let mut log = File::create(arquivo("log")).ok();
@@ -115,14 +135,14 @@ fn trabalhar(fila: Receiver<Pedido>, janela: usize) {
             let _ = writeln!(f, "{t}");
         }
     };
-    let avisar = |ok: bool| unsafe {
-        PostMessageW(janela as HWND, MSG_RESULTADO, ok as usize, 0);
+    let avisar = |aviso: usize| unsafe {
+        PostMessageW(janela as HWND, MSG_RESULTADO, aviso, 0);
     };
     let origem = Instant::now();
     // Depois do primeiro sucesso, uma escolha da pessoa dispensa as repetições.
     let mut funcionou = false;
     while let Ok(mut p) = fila.recv() {
-        let mut previa: Option<openrgb::Previa> = None;
+        let mut previa: Option<Ram<pawnio::Smbus>> = None;
         'pedido: loop {
             // Só interessa a escolha mais recente.
             while let Ok(mut novo) = fila.try_recv() {
@@ -131,7 +151,7 @@ fn trabalhar(fila: Receiver<Pedido>, janela: usize) {
             }
             if p.previa && !p.inicio {
                 if previa.is_none() {
-                    previa = openrgb::Previa::abrir().ok();
+                    previa = Ram::abrir().ok();
                 }
                 if previa.as_mut().is_some_and(|c| c.mostrar(p.luz).is_err()) {
                     previa = None;
@@ -158,19 +178,22 @@ fn trabalhar(fila: Receiver<Pedido>, janela: usize) {
                         p = novo;
                         continue 'pedido;
                     }
-                    let r = openrgb::aplicar(p.luz, p.inicio || !p.luz.ligada);
+                    let r = ram::aplicar(p.luz);
                     let s = origem.elapsed().as_secs();
-                    match r {
+                    let aviso = match r {
                         Ok(()) => {
                             anotar(format!("[{s}s] ok {:?}", p.luz));
-                            avisar(true);
+                            avisar(0);
                             funcionou = true;
                             break;
                         }
-                        Err(e) => anotar(format!("[{s}s] {e}")),
-                    }
+                        Err(e) => {
+                            anotar(format!("[{s}s] {e}"));
+                            aviso_de(&e)
+                        }
+                    };
                     if comeco.elapsed() > limite {
-                        avisar(false);
+                        avisar(aviso);
                         break 'pedido;
                     }
                     espera = 2;
@@ -606,13 +629,13 @@ unsafe extern "system" fn janela_proc(j: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         MSG_ABRIR => abrir(j),
         MSG_RESULTADO => {
-            let falhou = w == 0;
+            let falhou = AVISOS.get(w.wrapping_sub(1)).copied();
             let aberto = com_app(|a| {
                 a.painel.falhou = falhou;
                 a.aberto
             });
-            if falhou && aberto == Some(false) {
-                bandeja(j, NIM_MODIFY, "O OpenRGB não respondeu. Veja se ele está aberto.");
+            if let (Some(aviso), Some(false)) = (falhou, aberto) {
+                bandeja(j, NIM_MODIFY, aviso);
             }
             pintar(j);
         }
@@ -688,17 +711,60 @@ unsafe extern "system" fn janela_proc(j: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     0
 }
 
+const CLASSE: *const u16 = w!("DimmerPainel");
+
+/// Pede à cópia que já está rodando para abrir o painel.
+unsafe fn abrir_existente() -> bool {
+    let outra = FindWindowW(CLASSE, null());
+    if outra.is_null() {
+        return false;
+    }
+    AllowSetForegroundWindow(ASFW_ANY);
+    PostMessageW(outra, MSG_ABRIR, 0, 0) != 0
+}
+
+/// Só administradores falam com o driver. A tarefa criada pelo instalador já
+/// abre o app elevado, sem perguntar; sem ela, o Windows pede a permissão.
+unsafe fn abrir_elevado(na_bandeja: bool) {
+    let mut sistema = [0u16; 260];
+    let n = GetSystemDirectoryW(sistema.as_mut_ptr(), 260) as usize;
+    let schtasks = PathBuf::from(String::from_utf16_lossy(&sistema[..n])).join("schtasks.exe");
+    let iniciou = std::process::Command::new(schtasks)
+        .args(["/run", "/tn", "DIMMer"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|s| s.success());
+    if iniciou {
+        for _ in 0..50 {
+            thread::sleep(Duration::from_millis(100));
+            if !FindWindowW(CLASSE, null()).is_null() {
+                if !na_bandeja {
+                    abrir_existente();
+                }
+                return;
+            }
+        }
+    }
+    let exe: Vec<u16> =
+        std::env::current_exe().unwrap_or_default().as_os_str().encode_wide().chain([0]).collect();
+    let args = if na_bandeja { w!("--startup") } else { null() };
+    ShellExecuteW(null_mut(), w!("runas"), exe.as_ptr(), args, null(), SW_SHOWNORMAL);
+}
+
 fn main() {
     unsafe {
-        let classe = w!("DimmerPainel");
+        let na_bandeja = std::env::args().any(|a| a == "--startup");
+        if IsUserAnAdmin() == 0 {
+            if !abrir_existente() {
+                abrir_elevado(na_bandeja);
+            }
+            return;
+        }
+        let classe = CLASSE;
         CreateMutexW(null(), 0, w!("Local\\DimmerUnico"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // Já está rodando: abre o painel da que existe.
-            let outra = FindWindowW(classe, null());
-            if !outra.is_null() {
-                AllowSetForegroundWindow(ASFW_ANY);
-                PostMessageW(outra, MSG_ABRIR, 0, 0);
-            }
+            abrir_existente();
             return;
         }
 
@@ -727,6 +793,13 @@ fn main() {
             std::process::exit(1);
         }
 
+        // A janela é elevada: sem isto, o Windows barra os avisos do Explorer
+        // e o pedido de abrir vindo do atalho.
+        let barra_criada = RegisterWindowMessageW(w!("TaskbarCreated"));
+        for msg in [MSG_BANDEJA, MSG_ABRIR, barra_criada] {
+            ChangeWindowMessageFilterEx(j, msg, MSGFLT_ALLOW, null_mut());
+        }
+
         let (fila, recebe) = channel();
         let alvo = j as usize;
         thread::spawn(move || trabalhar(recebe, alvo));
@@ -734,7 +807,7 @@ fn main() {
             *a.borrow_mut() = Some(App {
                 painel: Painel::novo(carregar()),
                 fila,
-                msg_barra_criada: RegisterWindowMessageW(w!("TaskbarCreated")),
+                msg_barra_criada: barra_criada,
                 icone: null_mut(),
                 aberto: false,
                 fechou_em: Instant::now() - Duration::from_secs(1),
@@ -748,7 +821,7 @@ fn main() {
         });
         bandeja(j, NIM_ADD, "");
         enviar(true, false);
-        if !std::env::args().any(|a| a == "--startup") {
+        if !na_bandeja {
             abrir(j);
         }
 

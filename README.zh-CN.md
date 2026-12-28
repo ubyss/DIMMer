@@ -17,7 +17,7 @@
 
 DIMMer 是一款用 Rust 编写的 Windows 小工具。它会记住你想要的内存灯光设置，并在每次登录 Windows 时重新应用。
 
-开发它的原因是：开机后，[OpenRGB](https://openrgb.org) 有时显示内存灯已关闭，但灯其实还亮着。手动解决的办法是把亮度调高再调低，DIMMer 会自动替你完成。
+DIMMer 通过 [PawnIO](https://pawnio.eu) 驱动直接与内存通信，不需要 OpenRGB 或其他灯光软件。
 
 ## 功能
 
@@ -27,15 +27,16 @@ DIMMer 是一款用 Rust 编写的 Windows 小工具。它会记住你想要的�
 - 登录时以及从睡眠中恢复后，自动还原上次的设置
 - 托盘图标会显示当前颜色
 
-它只控制内存，不会改动 OpenRGB 中的其他设备。目前界面只有葡萄牙语。
+它只控制内存。目前界面只有葡萄牙语。
 
 ## 系统要求
 
 - Windows 10 或 11
-- OpenRGB 正在运行，并在默认端口（6742）启用 SDK 服务器
-- 内存能被 OpenRGB 识别，并具有支持亮度调节的 `Direct` 模式
+- 使用标准芯片组 SMBus 的 AMD 主板（已在 X870 上测试）
+- 已安装 [PawnIO](https://pawnio.eu) 驱动
+- Kingston Fury DDR5 RGB 内存，且没有混用其他品牌
 
-已在 Kingston Fury DDR5、OpenRGB 1.1 和 Windows 11 上测试。其他内存也许可用，但尚未测试。
+已在 Kingston Fury DDR5（KF552C40-32）、ASRock X870 Pro-A WiFi 和 Windows 11 上测试。0.3 及更早版本通过 OpenRGB 工作，支持 OpenRGB 所支持的内存。
 
 ## 安装
 
@@ -46,11 +47,11 @@ DIMMer 是一款用 Rust 编写的 Windows 小工具。它会记住你想要的�
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-也可以直接运行 `dimmer.exe`，但这样不会随 Windows 启动。本程序没有数字签名，Windows 可能会显示警告。
+Windows 会请求管理员权限，因为 PawnIO 只接受管理员访问。程序没有数字签名，Windows 可能会显示警告。
 
 ### 从源代码编译
 
-自行编译需要先安装 [Rust](https://rustup.rs)，以及带有 Windows SDK 的 Visual Studio C++ 生成工具。
+自行编译需要 [Rust](https://rustup.rs) 以及带有 Windows SDK 的 Visual Studio C++ 生成工具。还需要把 [PawnIO 模块](https://github.com/namazso/PawnIO.Modules/releases)中的 `SmbusPIIX4.bin` 复制到 `install.ps1` 旁边。
 
 ```powershell
 git clone https://github.com/ubyss/DIMMer
@@ -59,20 +60,21 @@ cargo build --release
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-脚本会把程序复制到 `%USERPROFILE%\dimmer`，并添加开机启动和开始菜单快捷方式。卸载时，先在面板中点击 **Sair**（退出），再删除该文件夹和两个 `DIMMer` 快捷方式。
+脚本会把程序复制到 `C:\Program Files\DIMMer`，添加开始菜单快捷方式，并在任务计划程序中创建登录时启动的 `DIMMer` 任务。卸载时，在面板中点击 **Sair**（退出），然后删除该文件夹、任务和快捷方式。
 
 ## 工作原理
 
-1. DIMMer 连接本机的 OpenRGB SDK 服务器（`127.0.0.1:6742`），不会建立任何其他连接。
-2. 找到内存条，并选择它们的 `Direct` 模式。
-3. 在登录时、从睡眠中恢复后以及关灯时，先发送一个略有不同的亮度，再发送最终亮度。这样即使 OpenRGB 认为没有变化，也会重新发送命令。
-4. 从 OpenRGB 读回状态，确认更改已被接受；如果没有，则重试。
+1. DIMMer 通过 SMBIOS 表确认所有内存都是 Kingston DDR5。它不会建立任何网络连接。
+2. 将已签名的 `SmbusPIIX4.bin` 模块加载到 PawnIO，并在 SMBus 上查找每条内存的 Fury 灯光控制器。
+3. 发送颜色和亮度。在登录时、从睡眠中恢复后以及每次确定选择时，都会重新发送全部内容，不假设内存当前的状态。
+4. 从内存读回模式和亮度，确认更改已被接受；如果没有，则重试。
 
-登录后，它最多等待 OpenRGB 3 分钟，随后再重复发送两次命令。开机时内存灯仍会短暂亮起，因为此时 Windows 还不能运行任何程序。
+登录后，它最多重试 3 分钟，随后再重复发送两次命令。开机时内存灯仍会短暂亮起，因为此时 Windows 还不能运行任何程序。
 
 | 文件 | 作用 |
 | --- | --- |
-| `src/openrgb.rs` | OpenRGB SDK 客户端 |
+| `src/ram.rs` | Kingston Fury DDR5 灯光协议和测试 |
+| `src/pawnio.rs` | 通过 PawnIO 访问 SMBus |
 | `src/painel.rs` | 面板布局、颜色逻辑、图标和测试 |
 | `src/tela.rs` | 软件绘图 |
 | `src/main.rs` | 窗口、托盘、输入和后台任务 |
@@ -83,7 +85,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 欢迎贡献，尤其是其他内存型号的测试结果和界面翻译。
 
-1. 报告错误时，请新建 issue，并附上内存型号、OpenRGB 版本和 `dimmer.log` 的内容。
+1. 报告错误时，请新建 issue，并附上内存和主板型号以及 `dimmer.log` 的内容。
 2. 如果改动较大，请先新建 issue 讨论。
 3. Fork 本仓库并创建分支，每个 pull request 只处理一个主题。
 4. 运行 `cargo test`，条件允许时请在真实硬件上测试，并在 pull request 中说明测试内容。
@@ -99,4 +101,4 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 以上仅为摘要，一切以英文许可证原文为准。
 
-DIMMer 是独立项目，与 OpenRGB 和 Kingston 没有关联。
+DIMMer 是独立项目，与 Kingston、PawnIO 和 OpenRGB 没有关联。
